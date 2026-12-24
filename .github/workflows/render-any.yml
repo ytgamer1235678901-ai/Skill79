@@ -1,0 +1,111 @@
+name: Render any video
+run-name: Render ${{ inputs.video }}
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        description: "A word from the ZIP's file name, e.g. smile, bell, door, midnight"
+        required: true
+        type: string
+
+env:
+  VIDEO: ${{ inputs.video }}
+
+jobs:
+  part:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unzip and read the project
+        run: |
+          ZIP=$(ls *.zip | grep -i -F -- "$VIDEO" || true)
+          if [ "$(printf '%s' "$ZIP" | grep -c .)" != "1" ]; then
+            echo "::error::'$VIDEO' must match exactly one ZIP. Matched: ${ZIP:-nothing}"; exit 1
+          fi
+          unzip -q -o "$ZIP" -d work
+          DIR=$(dirname "$(find work -name package.json -not -path '*/node_modules/*' | head -1)")
+          cd "$DIR"
+          node > info.env <<'JS'
+          const fs = require("fs");
+          let file = "video/story-best.json";
+          const newStyle = fs.existsSync(file);
+          if (!newStyle) file = fs.readdirSync("projects").map(d => `projects/${d}/final.json`).find(f => fs.existsSync(f));
+          const p = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (newStyle) { p.scale = 1; p.outScale = 1; }
+          fs.writeFileSync("ci-props.json", JSON.stringify(p));
+          console.log("TOTAL=" + p.shots.shots.reduce((n, s) => n + s.frames, 0));
+          console.log("AUDIO=public/" + p.audio);
+          JS
+          cat info.env >> "$GITHUB_ENV"
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+      - name: Install
+        run: |
+          cd "$DIR"
+          npm ci
+          npx remotion browser ensure
+      - name: Render one part
+        run: |
+          cd "$DIR"
+          START=$(( ${{ matrix.part }} * TOTAL / 20 ))
+          END=$(( (${{ matrix.part }} + 1) * TOTAL / 20 - 1 ))
+          NAME=$(printf "part-%02d" ${{ matrix.part }})
+          npx remotion render src/index.ts Final "out/$NAME.mp4" \
+            --props=ci-props.json --frames=$START-$END \
+            --muted --gl=swangle --crf=16 --jpeg-quality=100 --color-space=bt709 \
+            --concurrency=2 --timeout=900000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: ${{ env.DIR }}/out/*.mp4
+
+  join:
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip and read the project
+        run: |
+          ZIP=$(ls *.zip | grep -i -F -- "$VIDEO" || true)
+          if [ "$(printf '%s' "$ZIP" | grep -c .)" != "1" ]; then
+            echo "::error::'$VIDEO' must match exactly one ZIP. Matched: ${ZIP:-nothing}"; exit 1
+          fi
+          unzip -q -o "$ZIP" -d work
+          DIR=$(dirname "$(find work -name package.json -not -path '*/node_modules/*' | head -1)")
+          cd "$DIR"
+          node > info.env <<'JS'
+          const fs = require("fs");
+          let file = "video/story-best.json";
+          const newStyle = fs.existsSync(file);
+          if (!newStyle) file = fs.readdirSync("projects").map(d => `projects/${d}/final.json`).find(f => fs.existsSync(f));
+          const p = JSON.parse(fs.readFileSync(file, "utf8"));
+          if (newStyle) { p.scale = 1; p.outScale = 1; }
+          fs.writeFileSync("ci-props.json", JSON.stringify(p));
+          console.log("TOTAL=" + p.shots.shots.reduce((n, s) => n + s.frames, 0));
+          console.log("AUDIO=public/" + p.audio);
+          JS
+          cat info.env >> "$GITHUB_ENV"
+          echo "DIR=$DIR" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - name: Join parts and add audio
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          for f in $(ls parts/*.mp4 | sort); do echo "file '$f'"; done > list.txt
+          ffmpeg -f concat -safe 0 -i list.txt -i "$DIR/$AUDIO" \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k finished.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finished-video
+          path: finished.mp4
+          
