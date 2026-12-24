@@ -1,0 +1,67 @@
+name: Render Dont Answer The Door
+on:
+  workflow_dispatch:
+
+env:
+  DIR: dont-answer-the-door-render
+
+jobs:
+  part:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unzip and install
+        run: |
+          unzip -q dont-answer*.zip
+          cd "$DIR"
+          npm ci
+          npx remotion browser ensure
+      - name: Render one part
+        run: |
+          cd "$DIR"
+          START=$(( ${{ matrix.part }} * 54 ))
+          END=$(( START + 53 ))
+          if [ $END -gt 1065 ]; then END=1065; fi
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("video/story-best.json","utf8"));fs.writeFileSync("video/ci.json",JSON.stringify({...p,scale:2,outScale:1}))'
+          NAME=$(printf "part-%02d" ${{ matrix.part }})
+          npx remotion render src/index.ts Final "out/$NAME.mp4" \
+            --props=video/ci.json \
+            --frames=$START-$END \
+            --muted --gl=swangle --crf=16 --jpeg-quality=100 --color-space=bt709 --concurrency=2 --timeout=900000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: ${{ env.DIR }}/out/*.mp4
+
+  join:
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - name: Join parts and add audio
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          unzip -q dont-answer*.zip
+          for f in $(ls parts/*.mp4 | sort); do echo "file '$f'"; done > list.txt
+          ffmpeg -f concat -safe 0 -i list.txt \
+            -i "$DIR/public/audio/midnight-door.wav" \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k \
+            dont-answer-the-door.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: door-video
+          path: dont-answer-the-door.mp4
+          
