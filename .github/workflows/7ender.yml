@@ -1,0 +1,61 @@
+name: Render video
+
+on:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: "Frame range, e.g. 0-89 for a 3 s test. Leave empty for the full 10 s."
+        required: false
+        default: ""
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install numpy pillow
+
+      - name: Unpack project
+        run: unzip -q blocky-shorts-project.zip -d work
+
+      - name: Install packages
+        working-directory: work/blocky-shorts-project
+        run: |
+          npm ci
+          npx --no-install remotion browser ensure
+
+      - name: Render
+        working-directory: work/blocky-shorts-project
+        env:
+          FRAMES: ${{ inputs.frames }}
+          CONC: "2"
+        run: |
+          # GitHub machines have no graphics card, so use software rendering
+          sed -i 's/--gl=angle/--gl=swangle/' render.sh
+          bash render.sh 1 BlockyTestSub "$FRAMES"
+
+      - name: Save the video
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: video
+          path: |
+            work/blocky-shorts-project/out/renders/v1.mp4
+            work/blocky-shorts-project/out/renders/v1_contact_sheet.jpg
+            work/blocky-shorts-project/out/renders/v1_qa.txt
+          if-no-files-found: warn
+          
